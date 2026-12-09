@@ -31,7 +31,7 @@ import (
 // defaultAutoUpdateMiddleware mirrors the value shipped in
 // config/manager/manager.yaml. It is used when creating the controller-config
 // ConfigMap for deployments that do not provide one (e.g. OLM bundles that omit
-// the default ConfigMap).
+// the default ConfigMap), and when the ConfigMap has no autoUpdateMiddleware key.
 const defaultAutoUpdateMiddleware = "false"
 
 // EnsureDefaultConfigMap creates the controller-config ConfigMap with default
