@@ -54,7 +54,8 @@ func sourceObject(namespace, name, obcName, sinkURI string, events ...string) *s
 	}
 }
 
-func s3Record(bucketName, eventName string) parsedRecord {
+func s3Record(bucketName string) parsedRecord {
+	const eventName = "ObjectCreated:Put"
 	raw, err := json.Marshal(map[string]interface{}{
 		"eventName": eventName,
 		"s3": map[string]interface{}{
@@ -99,7 +100,7 @@ func TestDispatchDataEventsUsesResolvedBucketName(t *testing.T) {
 	)
 
 	h := &notificationHandler{client: c}
-	h.dispatchDataEvents(context.Background(), []parsedRecord{s3Record("actual-bucket-name", "ObjectCreated:Put")})
+	h.dispatchDataEvents(context.Background(), []parsedRecord{s3Record("actual-bucket-name")})
 
 	if len(received) != 1 {
 		t.Fatalf("expected 1 dispatched event, got %d", len(received))
@@ -139,9 +140,9 @@ func TestDispatchDataEventsSkipsUnboundClaims(t *testing.T) {
 
 	h := &notificationHandler{client: c}
 	h.dispatchDataEvents(context.Background(), []parsedRecord{
-		s3Record("claim-pending", "ObjectCreated:Put"),
-		s3Record("claim-empty-bucket", "ObjectCreated:Put"),
-		s3Record("no-such-claim", "ObjectCreated:Put"),
+		s3Record("claim-pending"),
+		s3Record("claim-empty-bucket"),
+		s3Record("no-such-claim"),
 	})
 
 	if requests != 0 {
@@ -176,7 +177,7 @@ func TestDispatchDataEventsPreventsCrossNamespaceTheft(t *testing.T) {
 	)
 
 	h := &notificationHandler{client: c}
-	h.dispatchDataEvents(context.Background(), []parsedRecord{s3Record("b1", "ObjectCreated:Put")})
+	h.dispatchDataEvents(context.Background(), []parsedRecord{s3Record("b1")})
 
 	if requests != 0 {
 		t.Errorf("expected no events dispatched to attacker sink, got %d", requests)
