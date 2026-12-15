@@ -9,18 +9,13 @@ rules:
   resources:
   - configmaps
   verbs:
-  - create
   - get
-  - list
-  - watch
 - apiGroups:
   - ""
   resources:
   - secrets
   verbs:
   - get
-  - list
-  - watch
 - apiGroups:
   - objectbucket.io
   resources:
