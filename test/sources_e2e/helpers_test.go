@@ -208,12 +208,9 @@ func createRegistryPullSecret(namespace string) error {
 		return fmt.Errorf("creating temp docker config file: %w", err)
 	}
 	defer os.Remove(configFile.Name())
+	defer configFile.Close()
 	if _, err := configFile.WriteString(dockerConfig); err != nil {
-		configFile.Close()
 		return fmt.Errorf("writing temp docker config file: %w", err)
-	}
-	if err := configFile.Close(); err != nil {
-		return fmt.Errorf("closing temp docker config file: %w", err)
 	}
 
 	_, err = utils.RunCmd("kubectl", "create", "secret", "docker-registry", registryPullSecretName,
@@ -269,7 +266,7 @@ func deleteObjectBucketClaim(namespace, name string) error {
 // bucket, by POSTing it to the uploader function (see deployUploader) via its
 // externally exposed OpenShift Route (see exposeServiceRoute).
 func uploadObjectToBucket(routeHost, key string) error {
-	url := fmt.Sprintf("http://%s/?key=%s", routeHost, url.QueryEscape(key))
+	uploadURL := fmt.Sprintf("http://%s/?key=%s", routeHost, url.QueryEscape(key))
 
 	// The function pod and the Route may still be settling when this is
 	// called right after deploy; retry until the upload is confirmed.
@@ -278,7 +275,7 @@ func uploadObjectToBucket(routeHost, key string) error {
 		if attempt > 0 {
 			time.Sleep(10 * time.Second)
 		}
-		lastErr = postUpload(url, key)
+		lastErr = postUpload(uploadURL, key)
 		if lastErr == nil {
 			return nil
 		}
@@ -286,8 +283,8 @@ func uploadObjectToBucket(routeHost, key string) error {
 	return lastErr
 }
 
-func postUpload(url, key string) error {
-	req, err := http.NewRequest(http.MethodPost, url,
+func postUpload(uploadURL, key string) error {
+	req, err := http.NewRequest(http.MethodPost, uploadURL,
 		strings.NewReader("objectbucketsource e2e"))
 	if err != nil {
 		return err
@@ -296,19 +293,19 @@ func postUpload(url, key string) error {
 	client := &http.Client{Timeout: 60 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("posting to uploader %s: %w", url, err)
+		return fmt.Errorf("posting to uploader %s: %w", uploadURL, err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return fmt.Errorf("reading uploader response from %s: %w", url, err)
+		return fmt.Errorf("reading uploader response from %s: %w", uploadURL, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("uploader %s returned status %d: %s", url, resp.StatusCode, body)
+		return fmt.Errorf("uploader %s returned status %d: %s", uploadURL, resp.StatusCode, body)
 	}
 	if !strings.Contains(string(body), key) {
-		return fmt.Errorf("uploader %s did not confirm the upload of %s: %s", url, key, body)
+		return fmt.Errorf("uploader %s did not confirm the upload of %s: %s", uploadURL, key, body)
 	}
 	return nil
 }
@@ -613,12 +610,9 @@ func copyKafkaUserSecret(kafkaUser, targetNamespace, secretName string) error {
 		return fmt.Errorf("creating temp password file: %w", err)
 	}
 	defer os.Remove(passwordFile.Name())
+	defer passwordFile.Close()
 	if _, err := passwordFile.WriteString(password); err != nil {
-		passwordFile.Close()
 		return fmt.Errorf("writing temp password file: %w", err)
-	}
-	if err := passwordFile.Close(); err != nil {
-		return fmt.Errorf("closing temp password file: %w", err)
 	}
 
 	if _, err := utils.RunCmd("kubectl", "create", "secret", "generic", secretName,

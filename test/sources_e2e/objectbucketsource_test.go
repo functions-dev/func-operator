@@ -183,7 +183,7 @@ func createAndDeployFunction(namespace string, kafka *kafkaFuncConfig) string {
 	var funcYAML strings.Builder
 	funcYAML.Write(existing)
 	funcYAML.WriteString("\n# e2e test deployment configuration\n")
-	funcYAML.WriteString(fmt.Sprintf("deploy:\n  imagePullSecret: %s\n", registryPullSecretName))
+	fmt.Fprintf(&funcYAML, "deploy:\n  imagePullSecret: %s\n", registryPullSecretName)
 	if kafka != nil {
 		funcYAML.WriteString(`
 deployer: raw
