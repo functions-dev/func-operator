@@ -167,6 +167,16 @@ namespace with a push service account, log `podman` in, and create
 per-test-namespace pull secrets. All test deployments live in random test
 namespaces that are cleaned up on success.
 
+### Soak / Load / Stress / Failover E2E Tests
+
+The soak/load/stress/failover suites (see `test/soak_e2e`) run the
+ObjectBucketSource eventing pipeline for a defined length of time under
+sustained, scaled and chaotic conditions. They target the same OpenShift
+cluster as the sources e2e suite and are executed individually via
+`make test-soak-e2e`, `make test-load-e2e`, `make test-stress-e2e` and
+`make test-failover-e2e`. See [test/soak_e2e/README.md](test/soak_e2e/README.md)
+for the design and the `SOAK_*` configuration knobs.
+
 ### Bundle Tests
 
 ```bash
