@@ -19,10 +19,15 @@ package sources_e2e
 import (
 	"encoding/base64"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2" // nolint:revive,staticcheck
 	. "github.com/onsi/gomega"    // nolint:revive,staticcheck
@@ -52,10 +57,6 @@ const (
 	// NOOBAA_ADAPTER_STORAGECLASS_PATTERN configured on the
 	// objectbucket-notifications-adapter.
 	noobaaStorageClassName = "openshift-storage.noobaa.io"
-
-	// s3UploaderImage is the image used for the one-shot pods that upload test
-	// objects to the claimed buckets.
-	s3UploaderImage = "amazon/aws-cli:latest"
 
 	// Kafka-related defaults for the e2e test cluster: a Strimzi Kafka cluster
 	// named "my-cluster" running in the "kafka" namespace, with SASL/SCRAM-SHA-512
@@ -158,12 +159,15 @@ subjects:
 		return fmt.Errorf("registry service account token is empty")
 	}
 
-	// Log podman in so `func deploy` (pack builder) can push images.
+	// Log podman in so `func deploy` (pack builder) can push images. The token
+	// is passed via stdin (--password-stdin) so it never appears in the
+	// logged command line (utils.Run prints "running: <command>").
 	cmd := exec.Command("podman", "login",
 		"--username", funcE2ERegistrySA,
-		"--password", token,
+		"--password-stdin",
 		"--tls-verify=false",
 		host)
+	cmd.Stdin = strings.NewReader(token)
 	if _, err := utils.Run(cmd); err != nil {
 		return fmt.Errorf("podman login to the image registry: %w", err)
 	}
@@ -191,11 +195,30 @@ func createRegistryPullSecret(namespace string) error {
 		return nil
 	}
 
-	_, err := utils.RunCmd("kubectl", "create", "secret", "docker-registry", registryPullSecretName,
+	// Build the .dockerconfigjson and pass it via a temp file, so the token
+	// never appears in the logged command line (utils.Run prints
+	// "running: <command>").
+	auth := base64.StdEncoding.EncodeToString(
+		[]byte(funcE2ERegistrySA + ":" + openShiftRegistryToken))
+	dockerConfig := fmt.Sprintf(`{"auths":{"%s":{"username":"%s","auth":"%s"}}}`,
+		openShiftRegistryHost, funcE2ERegistrySA, auth)
+
+	configFile, err := os.CreateTemp("", "registry-pull-secret-*.json")
+	if err != nil {
+		return fmt.Errorf("creating temp docker config file: %w", err)
+	}
+	defer os.Remove(configFile.Name())
+	if _, err := configFile.WriteString(dockerConfig); err != nil {
+		configFile.Close()
+		return fmt.Errorf("writing temp docker config file: %w", err)
+	}
+	if err := configFile.Close(); err != nil {
+		return fmt.Errorf("closing temp docker config file: %w", err)
+	}
+
+	_, err = utils.RunCmd("kubectl", "create", "secret", "docker-registry", registryPullSecretName,
 		"-n", namespace,
-		"--docker-server="+openShiftRegistryHost,
-		"--docker-username="+funcE2ERegistrySA,
-		"--docker-password="+openShiftRegistryToken)
+		"--from-file=.dockerconfigjson="+configFile.Name())
 	if err != nil {
 		return fmt.Errorf("creating registry pull secret in %s: %w", namespace, err)
 	}
@@ -243,67 +266,235 @@ func deleteObjectBucketClaim(namespace, name string) error {
 }
 
 // uploadObjectToBucket uploads a small test object with the given key to the
-// bucket claimed by the ObjectBucketClaim obcName. It runs a one-shot aws-cli
-// pod in the claim's namespace; the pod picks up the bucket credentials from
-// the OBC's Secret (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY) and its
-// endpoint/addressing from the OBC's ConfigMap (BUCKET_HOST / BUCKET_NAME /
-// BUCKET_PORT). The NooBaa S3 endpoint uses a certificate signed by the
-// cluster service CA, which is available to every pod at
-// /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt.
-func uploadObjectToBucket(namespace, obcName, key string) error {
-	podName := "s3-upload-" + randString(8)
+// bucket, by POSTing it to the uploader function (see deployUploader) via its
+// externally exposed OpenShift Route (see exposeServiceRoute).
+func uploadObjectToBucket(routeHost, key string) error {
+	url := fmt.Sprintf("http://%s/?key=%s", routeHost, url.QueryEscape(key))
 
-	manifest := fmt.Sprintf(`apiVersion: v1
-kind: Pod
-metadata:
-  name: %[1]s
-  namespace: %[2]s
-spec:
-  restartPolicy: Never
-  containers:
-    - name: uploader
-      image: %[3]s
-      command: ["sh", "-c"]
-      args:
-        - >-
-          echo "objectbucketsource e2e" > /tmp/object &&
-          AWS_CA_BUNDLE=/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
-          AWS_ENDPOINT_URL=https://$(BUCKET_HOST):$(BUCKET_PORT)
-          aws s3 cp /tmp/object "s3://$(BUCKET_NAME)/%[4]s"
-      envFrom:
-        - secretRef:
-            name: %[5]s
-        - configMapRef:
-            name: %[5]s
-`, podName, namespace, s3UploaderImage, key, obcName)
-
-	if _, err := applyKubectlManifest(manifest); err != nil {
-		return fmt.Errorf("creating uploader pod %s/%s: %w", namespace, podName, err)
+	// The function pod and the Route may still be settling when this is
+	// called right after deploy; retry until the upload is confirmed.
+	var lastErr error
+	for attempt := 0; attempt < 30; attempt++ {
+		if attempt > 0 {
+			time.Sleep(10 * time.Second)
+		}
+		lastErr = postUpload(url, key)
+		if lastErr == nil {
+			return nil
+		}
 	}
+	return lastErr
+}
 
-	// Delete the pod even when the upload fails, so failed attempts do not
-	// leave Completed pods around.
-	defer func() {
-		_, _ = deleteKubectl("pod", podName, namespace)
-	}()
-
-	if _, err := utils.RunCmd("kubectl", "wait", "--for=jsonpath={.status.phase}=Succeeded",
-		"pod/"+podName, "-n", namespace, "--timeout=600s"); err != nil {
-		logs, _ := utils.RunCmd("kubectl", "logs", "pod/"+podName, "-n", namespace)
-		return fmt.Errorf("waiting for uploader pod %s/%s: %w\npod logs:\n%s",
-			namespace, podName, err, logs)
-	}
-
-	logs, err := utils.RunCmd("kubectl", "logs", "pod/"+podName, "-n", namespace)
+func postUpload(url, key string) error {
+	req, err := http.NewRequest(http.MethodPost, url,
+		strings.NewReader("objectbucketsource e2e"))
 	if err != nil {
-		return fmt.Errorf("reading uploader pod %s/%s logs: %w", namespace, podName, err)
+		return err
 	}
-	if !strings.Contains(logs, "upload:") {
-		return fmt.Errorf("uploader pod %s/%s did not report an upload; pod logs:\n%s",
-			namespace, podName, logs)
+
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("posting to uploader %s: %w", url, err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("reading uploader response from %s: %w", url, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("uploader %s returned status %d: %s", url, resp.StatusCode, body)
+	}
+	if !strings.Contains(string(body), key) {
+		return fmt.Errorf("uploader %s did not confirm the upload of %s: %s", url, key, body)
 	}
 	return nil
 }
+
+// exposeServiceRoute exposes the given service (in the given namespace) as
+// an OpenShift Route and returns the route's external host name. The Route
+// is deleted along with its namespace, so no explicit cleanup is needed.
+func exposeServiceRoute(namespace, serviceName string) (string, error) {
+	if _, err := utils.RunCmd("oc", "expose", "svc", serviceName, "-n", namespace); err != nil {
+		if !strings.Contains(err.Error(), "AlreadyExists") {
+			return "", fmt.Errorf("exposing service %s/%s as a route: %w", namespace, serviceName, err)
+		}
+	}
+
+	host, err := utils.RunCmd("oc", "get", "route", serviceName, "-n", namespace,
+		"-o", "jsonpath={.spec.host}")
+	if err != nil {
+		return "", fmt.Errorf("getting route %s/%s: %w", namespace, serviceName, err)
+	}
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return "", fmt.Errorf("route %s/%s has no host", namespace, serviceName)
+	}
+	return host, nil
+}
+
+// deployUploader creates and deploys the python http function used to upload
+// test objects into the bucket claimed by the ObjectBucketClaim obcName.
+// The function's env is wired to the OBC's ConfigMap (BUCKET_HOST, BUCKET_PORT,
+// BUCKET_NAME) and Secret (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY) via
+// func.yaml env references, so it must be deployed after the claim is bound.
+// It returns the function (and service) name.
+func deployUploader(namespace, obcName string) string {
+	functionName := "obs-uploader-" + strings.ToLower(randString(6))
+
+	dir, err := os.MkdirTemp("", "obs-e2e-uploader-*")
+	Expect(err).NotTo(HaveOccurred())
+	utils.DeferCleanupOnSuccess(os.RemoveAll, dir)
+
+	functionDir := filepath.Join(dir, functionName)
+	_, err = utils.RunFunc("create", "-l", "python", "-t", "http", functionDir)
+	Expect(err).NotTo(HaveOccurred())
+
+	Expect(os.WriteFile(filepath.Join(functionDir, "function", "func.py"),
+		[]byte(uploaderFunctionSource), 0o600)).To(Succeed())
+	Expect(os.WriteFile(filepath.Join(functionDir, "pyproject.toml"),
+		[]byte(uploaderPyproject), 0o600)).To(Succeed())
+
+	// Append the e2e deployment configuration to the func.yaml created by
+	// `func create` (do not overwrite it).
+	funcYAML := fmt.Sprintf(`
+# e2e test deployment configuration
+deployer: raw
+deploy:
+  imagePullSecret: %[1]s
+run:
+  envs:
+    - name: BUCKET_HOST
+      value: "{{ configMap:%[2]s:BUCKET_HOST }}"
+    - name: BUCKET_PORT
+      value: "{{ configMap:%[2]s:BUCKET_PORT }}"
+    - name: BUCKET_NAME
+      value: "{{ configMap:%[2]s:BUCKET_NAME }}"
+    - name: AWS_ACCESS_KEY_ID
+      value: "{{ secret:%[2]s:AWS_ACCESS_KEY_ID }}"
+    - name: AWS_SECRET_ACCESS_KEY
+      value: "{{ secret:%[2]s:AWS_SECRET_ACCESS_KEY }}"
+    - name: AWS_CA_BUNDLE
+      value: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
+`, registryPullSecretName, obcName)
+	funcYAMLPath := filepath.Join(functionDir, "func.yaml")
+	existing, err := os.ReadFile(funcYAMLPath)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(os.WriteFile(funcYAMLPath,
+		append(existing, []byte(funcYAML)...), 0o600)).To(Succeed())
+
+	By(fmt.Sprintf("Deploying uploader function %s into namespace %s", functionName, namespace))
+	out, err := utils.RunFuncDeploy(functionDir,
+		utils.WithNamespace(namespace),
+		utils.WithDeployer("raw"))
+	Expect(err).NotTo(HaveOccurred(), out)
+	_, _ = fmt.Fprint(GinkgoWriter, out)
+
+	return functionName
+}
+
+// uploaderFunctionSource is the implementation of the python http function
+// deployed by deployUploader. It PUTs the raw POST body (addressed by the
+// "key" query parameter) to the NooBaa bucket via boto3, using the bucket
+// credentials and endpoint from its environment (see deployUploader). The
+// TLS CA for the NooBaa endpoint is the cluster service CA, wired through
+// AWS_CA_BUNDLE.
+const uploaderFunctionSource = `import json
+import logging
+import urllib.parse
+
+import boto3
+
+
+def new():
+    return Function()
+
+
+class Function:
+    def __init__(self):
+        self.s3 = None
+        self.bucket = None
+
+    def start(self, cfg):
+        self.bucket = cfg.get("BUCKET_NAME", "")
+        host = cfg.get("BUCKET_HOST", "")
+        port = cfg.get("BUCKET_PORT", "443")
+        endpoint = f"https://{host}:{port}" if host else None
+        # boto3 reads AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY from the
+        # environment automatically; AWS_CA_BUNDLE provides the TLS CA for
+        # the NooBaa endpoint.
+        self.s3 = boto3.client("s3", endpoint_url=endpoint)
+        logging.info("S3 uploader configured (bucket=%s, endpoint=%s)",
+                     self.bucket, endpoint)
+
+    async def handle(self, scope, receive, send):
+        if scope.get("method") != "POST":
+            await self._send(send, 405, {"error": "POST required"})
+            return
+
+        query = scope.get("query_string", b"").decode()
+        key = dict(urllib.parse.parse_qsl(query)).get("key", "")
+
+        body = b""
+        while True:
+            message = await receive()
+            body += message.get("body", b"")
+            if not message.get("more_body", False):
+                break
+
+        if not key or not body:
+            await self._send(send, 400, {"error": "missing key or body"})
+            return
+
+        self.s3.put_object(Bucket=self.bucket, Key=key, Body=body,
+                           ContentType="text/plain")
+        logging.info("uploaded s3://%s/%s (%d bytes)", self.bucket, key, len(body))
+        await self._send(send, 200,
+                         {"bucket": self.bucket, "key": key, "bytes": len(body)})
+
+    @staticmethod
+    async def _send(send, status, payload):
+        data = json.dumps(payload).encode()
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [[b"content-type", b"application/json"]]})
+        await send({"type": "http.response.body", "body": data})
+
+    def alive(self):
+        return True, "Alive"
+
+    def ready(self):
+        return True, "Ready"
+`
+
+// uploaderPyproject is the pyproject.toml of the uploader function: the
+// python http template's file with the boto3 dependency added.
+const uploaderPyproject = `[project]
+name = "function"
+description = ""
+version = "0.1.0"
+requires-python = ">=3.10"
+readme = "README.md"
+license = "MIT"
+dependencies = [
+  "boto3",
+  "httpx",
+  "pytest",
+  "pytest-asyncio"
+]
+authors = [
+  { name="Your Name", email="you@example.com"},
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+`
 
 // createKafkaTopic creates a Strimzi KafkaTopic on the e2e Kafka cluster.
 func createKafkaTopic(name string) error {
@@ -415,10 +606,25 @@ func copyKafkaUserSecret(kafkaUser, targetNamespace, secretName string) error {
 		return fmt.Errorf("decoding KafkaUser secret for %s: %w", kafkaUser, err)
 	}
 
+	// The password is passed via a temp file so it never appears in the
+	// logged command line (utils.Run prints "running: <command>").
+	passwordFile, err := os.CreateTemp("", "kafka-user-*.pass")
+	if err != nil {
+		return fmt.Errorf("creating temp password file: %w", err)
+	}
+	defer os.Remove(passwordFile.Name())
+	if _, err := passwordFile.WriteString(password); err != nil {
+		passwordFile.Close()
+		return fmt.Errorf("writing temp password file: %w", err)
+	}
+	if err := passwordFile.Close(); err != nil {
+		return fmt.Errorf("closing temp password file: %w", err)
+	}
+
 	if _, err := utils.RunCmd("kubectl", "create", "secret", "generic", secretName,
 		"-n", targetNamespace,
 		"--from-literal=user="+kafkaUser,
-		"--from-literal=password="+password); err != nil {
+		"--from-file=password="+passwordFile.Name()); err != nil {
 		return fmt.Errorf("creating Kafka credentials secret %s/%s: %w", targetNamespace, secretName, err)
 	}
 	return nil

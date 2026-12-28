@@ -150,7 +150,9 @@ points at):
 - A Strimzi Kafka cluster `my-cluster` running in the `kafka` namespace with
   SASL/SCRAM-SHA-512 on port 9095 (the tests create their own KafkaTopics and
   KafkaUsers there)
-- The `func` CLI on the `PATH` and `podman` available for image pushes
+- The `func` CLI and the `oc` CLI on the `PATH`, and `podman` available for
+  image pushes (the tests upload test objects through an uploader function
+  exposed via an OpenShift Route)
 
 Run it with (adjust `E2E_OPERATOR_NAMESPACE` to the namespace the operator and
 adapter run in):

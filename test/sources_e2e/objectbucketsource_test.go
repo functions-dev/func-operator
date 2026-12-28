@@ -339,6 +339,12 @@ var _ = Describe("ObjectBucketSource", func() {
 			})
 			Expect(waitForObjectBucketClaim(functionNamespace, obcName)).To(Succeed())
 
+			// Uploads happen through the uploader function, exposed
+			// externally via an OpenShift Route.
+			uploaderName := deployUploader(functionNamespace, obcName)
+			uploaderHost, err := exposeServiceRoute(functionNamespace, uploaderName)
+			Expect(err).NotTo(HaveOccurred())
+
 			sinkURI := fmt.Sprintf("http://%s.%s.svc.cluster.local:80",
 				functionName, functionNamespace)
 			sourceName := createObjectBucketSource(functionNamespace, obcName, sinkURI)
@@ -348,7 +354,7 @@ var _ = Describe("ObjectBucketSource", func() {
 
 			By("Uploading an object to the bucket")
 			objectKey := fmt.Sprintf("e2e-object-%s.txt", rand.String(8))
-			Expect(uploadObjectToBucket(functionNamespace, obcName, objectKey)).To(Succeed())
+			Expect(uploadObjectToBucket(uploaderHost, objectKey)).To(Succeed())
 
 			By("Waiting for the function to receive the notification")
 			Eventually(functionLogsContain(functionNamespace, functionName,
@@ -392,6 +398,12 @@ var _ = Describe("ObjectBucketSource", func() {
 			})
 			Expect(waitForObjectBucketClaim(functionNamespace, obcName)).To(Succeed())
 
+			// Uploads happen through the uploader function, exposed
+			// externally via an OpenShift Route.
+			uploaderName := deployUploader(functionNamespace, obcName)
+			uploaderHost, err := exposeServiceRoute(functionNamespace, uploaderName)
+			Expect(err).NotTo(HaveOccurred())
+
 			sourceName := createObjectBucketSource(functionNamespace, obcName, "kafka:"+topic)
 			DeferCleanup(logObjectBucketSourceFailure, sourceName, functionNamespace)
 
@@ -399,7 +411,7 @@ var _ = Describe("ObjectBucketSource", func() {
 
 			By("Uploading an object to the bucket")
 			objectKey := fmt.Sprintf("e2e-object-%s.txt", rand.String(8))
-			Expect(uploadObjectToBucket(functionNamespace, obcName, objectKey)).To(Succeed())
+			Expect(uploadObjectToBucket(uploaderHost, objectKey)).To(Succeed())
 
 			By("Waiting for the kafka function to receive the notification")
 			Eventually(functionLogsContain(functionNamespace, functionName,
