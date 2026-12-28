@@ -32,7 +32,11 @@ func TestHarnessManifest(t *testing.T) {
 		adapterURL string
 	}{
 		{mode: "kafka"},
-		{mode: "http", adapterURL: "http://objectbucket-notifications-adapter-notifications.func-operator-system.svc.cluster.local:8888/"},
+		{
+			mode: "http",
+			adapterURL: "http://objectbucket-notifications-adapter-notifications." +
+				"func-operator-system.svc.cluster.local:8888/",
+		},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			cfg := &Config{

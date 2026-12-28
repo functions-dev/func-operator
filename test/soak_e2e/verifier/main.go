@@ -62,16 +62,24 @@ import (
 )
 
 var (
-	brokers            = flag.String("brokers", "my-cluster-kafka-bootstrap.kafka.svc:9095", "Kafka bootstrap servers")
-	kafkaUser          = flag.String("kafka-user", "", "Kafka SASL user")
-	kafkaPassword      = flag.String("kafka-password", "", "Kafka SASL password")
-	saslMechanism      = flag.String("sasl-mechanism", "SCRAM-SHA-512", "Kafka SASL mechanism (PLAIN, SCRAM-SHA-256, SCRAM-SHA-512)")
-	notificationsTopic = flag.String("notifications-topic", "mcg-adapter-notifications", "Kafka topic the objectbucket-notifications-adapter consumes (delivery mode kafka)")
-	deliveryMode       = flag.String("delivery-mode", "kafka", "How injected notifications reach the adapter: kafka (produce into the notifications topic) or http (POST to the adapter notifications endpoint)")
-	adapterURL         = flag.String("adapter-url", "", "The adapter notifications endpoint to POST to in http delivery mode (e.g. http://objectbucket-notifications-adapter-notifications.func-operator-system.svc:8888/)")
-	topicPrefix        = flag.String("topic-prefix", "soak-", "Only topics with this prefix may be subscribed for verification")
-	groupID            = flag.String("group", "soak-harness", "Kafka consumer group id used for verification")
-	addr               = flag.String("addr", ":8080", "HTTP listen address")
+	brokers       = flag.String("brokers", "my-cluster-kafka-bootstrap.kafka.svc:9095", "Kafka bootstrap servers")
+	kafkaUser     = flag.String("kafka-user", "", "Kafka SASL user")
+	kafkaPassword = flag.String("kafka-password", "", "Kafka SASL password")
+	saslMechanism = flag.String("sasl-mechanism", "SCRAM-SHA-512",
+		"Kafka SASL mechanism (PLAIN, SCRAM-SHA-256, SCRAM-SHA-512)")
+	// notificationsTopic is the Kafka topic the adapter consumes; the harness
+	// injects fake S3 notifications into it in kafka delivery mode.
+	notificationsTopic = flag.String("notifications-topic", "mcg-adapter-notifications",
+		"Kafka topic the adapter consumes (delivery mode kafka)")
+	// deliveryMode selects how injected notifications reach the adapter:
+	// "kafka" produces into notificationsTopic, "http" POSTs to adapterURL
+	// (the adapter's notifications endpoint).
+	deliveryMode = flag.String("delivery-mode", "kafka", "kafka or http")
+	adapterURL   = flag.String("adapter-url", "", "adapter notifications endpoint (http mode)")
+	// topicPrefix: only topics with this prefix may be subscribed for
+	// verification.
+	topicPrefix = flag.String("topic-prefix", "soak-", "allowed topic prefix for verification")
+	addr        = flag.String("addr", ":8080", "HTTP listen address")
 )
 
 func main() {
@@ -220,7 +228,7 @@ func (h *harness) inject(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			http.Error(w, fmt.Sprintf("adapter returned status %d: %s", resp.StatusCode, body), http.StatusInternalServerError)
 			return
@@ -502,6 +510,9 @@ func nowRFC3339() string {
 // expects (eventmatch.MatchEvent strips the prefix from the subscription
 // pattern only).
 func notificationPayload(bucket, key string) string {
-	return fmt.Sprintf(`{"Records":[{"eventVersion":"2.3","eventSource":"noobaa:s3","eventTime":%q,"eventName":"ObjectCreated:Put","s3":{"s3SchemaVersion":"1.0","bucket":{"name":%q,"arn":"arn:aws:s3:::%s"},"object":{"key":%q,"sequencer":1,"size":1}}}]}`,
-		nowRFC3339(), bucket, bucket, key)
+	const recordFormat = `{"Records":[{"eventVersion":"2.3","eventSource":"noobaa:s3",` +
+		`"eventTime":%q,"eventName":"ObjectCreated:Put",` +
+		`"s3":{"s3SchemaVersion":"1.0","bucket":{"name":%q,"arn":"arn:aws:s3:::%s"},` +
+		`"object":{"key":%q,"sequencer":1,"size":1}}}]}`
+	return fmt.Sprintf(recordFormat, nowRFC3339(), bucket, bucket, key)
 }

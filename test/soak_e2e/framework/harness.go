@@ -18,7 +18,6 @@ package framework
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -47,10 +46,6 @@ const (
 	// harnessCredentialsSecret is the name of the secret (in the test
 	// namespace) holding the harness KafkaUser credentials.
 	harnessCredentialsSecret = "soak-harness-user"
-	// harnessVerifyGroup is the Kafka consumer group the harness verifies
-	// sink topics with. It must match the group ACL prefix granted to the
-	// harness KafkaUser.
-	harnessVerifyGroup = "soak-harness"
 
 	// adapterDeploymentName is the adapter manager deployment, and
 	// adapterServiceName its notifications service (http delivery mode).
@@ -100,7 +95,8 @@ func detectAdapterDeliveryMode(c client.Client, operatorNamespace string) (mode,
 	}
 
 	if adapterMode == "" {
-		return "", "", fmt.Errorf("cannot determine the adapter NOTIFICATIONS_MODE (neither ConfigMap %s nor deployment %s in %s)",
+		return "", "", fmt.Errorf(
+			"cannot determine the adapter NOTIFICATIONS_MODE (neither ConfigMap %s nor deployment %s in %s)",
 			adapterConfigMapName, adapterDeploymentName, operatorNamespace)
 	}
 	if adapterMode != "http" && adapterMode != "kafka" {
@@ -169,7 +165,6 @@ func harnessManifest(cfg *Config, namespace, image string) string {
 	}
 	args = append(args,
 		"-topic-prefix=soak-",
-		"-group="+harnessVerifyGroup,
 		fmt.Sprintf("-addr=:%d", harnessPort),
 	)
 	argsYAML := ""
@@ -271,7 +266,8 @@ func buildAndPushHarnessImage() error {
 	}
 
 	dockerfile := filepath.Join(dir, "Dockerfile")
-	if err := os.WriteFile(dockerfile, []byte("FROM scratch\nADD harness /harness\nENTRYPOINT [\"/harness\"]\n"), 0o600); err != nil {
+	dockerfileContent := "FROM scratch\nADD harness /harness\nENTRYPOINT [\"/harness\"]\n"
+	if err := os.WriteFile(dockerfile, []byte(dockerfileContent), 0o600); err != nil {
 		return err
 	}
 
@@ -314,9 +310,9 @@ func waitHarnessHealthy() error {
 	return fmt.Errorf("harness not healthy at %s: %w", harnessURL, lastErr)
 }
 
-func httpGet(url string) ([]byte, error) {
-	client := &http.Client{Timeout: 30 * time.Second} //nolint:gosec // test harness
-	resp, err := client.Get(url)                      //nolint:gosec // test harness
+func httpGet(target string) ([]byte, error) {
+	httpClient := &http.Client{Timeout: 30 * time.Second} //nolint:gosec // test harness
+	resp, err := httpClient.Get(target)                   //nolint:gosec // test harness
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +322,7 @@ func httpGet(url string) ([]byte, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s returned status %d: %s", url, resp.StatusCode, body)
+		return nil, fmt.Errorf("%s returned status %d: %s", target, resp.StatusCode, body)
 	}
 	return body, nil
 }
@@ -346,7 +342,7 @@ func harnessInject(ctx context.Context, bucket, key string) error {
 		if attempt > 0 {
 			time.Sleep(5 * time.Second)
 		}
-		if _, err := httpPost(u); err != nil {
+		if err := httpPost(u); err != nil {
 			lastErr = err
 			continue
 		}
@@ -360,7 +356,7 @@ func harnessInject(ctx context.Context, bucket, key string) error {
 // event can be missed.
 func harnessSubscribe(topic string) error {
 	u := fmt.Sprintf("%s/subscribe?topic=%s", harnessURL, url.QueryEscape(topic))
-	if _, err := httpPost(u); err != nil {
+	if err := httpPost(u); err != nil {
 		return fmt.Errorf("subscribing the harness to topic %s: %w", topic, err)
 	}
 	return nil
@@ -390,20 +386,4 @@ func harnessCheck(ctx context.Context, key string, timeout time.Duration) (bool,
 		}
 		time.Sleep(2 * time.Second)
 	}
-}
-
-// harnessStats returns the number of keys recorded by the harness.
-func harnessStats() (int, error) {
-	var stats struct {
-		Keys int `json:"keys"`
-	}
-	if err := httpGetJSON(harnessURL+"/stats", &stats); err != nil {
-		return 0, err
-	}
-	return stats.Keys, nil
-}
-
-// jsonUnmarshal is a small indirection used by httpGetJSON.
-func jsonUnmarshal(body []byte, out any) error {
-	return json.Unmarshal(body, out)
 }

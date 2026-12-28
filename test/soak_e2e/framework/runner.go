@@ -64,7 +64,7 @@ func RunStable(ctx context.Context, env *Environment, factory ScenarioFactory, s
 		// A shutdown cutting Create short is not a failure; clean up either
 		// way so a half-created scenario does not leak.
 		err = fmt.Errorf("stable scenario %s: %w", scenario.Name(), err)
-		_ = cleanupScenario(env, scenario)
+		_ = cleanupScenario(scenario)
 		if ctx.Err() != nil {
 			return nil //nolint:nilerr // shutting down
 		}
@@ -72,14 +72,14 @@ func RunStable(ctx context.Context, env *Environment, factory ScenarioFactory, s
 	}
 	if err := scenario.WaitReady(ctx); err != nil {
 		err = fmt.Errorf("stable scenario %s: %w", scenario.Name(), err)
-		_ = cleanupScenario(env, scenario)
+		_ = cleanupScenario(scenario)
 		if ctx.Err() != nil {
 			return nil //nolint:nilerr // shutting down
 		}
 		return err
 	}
 	defer func() {
-		if err := cleanupScenario(env, scenario); err != nil {
+		if err := cleanupScenario(scenario); err != nil {
 			env.Logf("stable scenario %s: %v", scenario.Name(), err)
 		}
 	}()
@@ -126,7 +126,7 @@ func RunRecreate(ctx context.Context, env *Environment, factory ScenarioFactory,
 
 		if err := scenario.Create(ctx); err != nil {
 			err = fmt.Errorf("recreating scenario %s (round %d): %w", scenario.Name(), round, err)
-			_ = cleanupScenario(env, scenario)
+			_ = cleanupScenario(scenario)
 			if ctx.Err() != nil {
 				return nil //nolint:nilerr // shutting down
 			}
@@ -134,7 +134,7 @@ func RunRecreate(ctx context.Context, env *Environment, factory ScenarioFactory,
 		}
 		if err := scenario.WaitReady(ctx); err != nil {
 			err = fmt.Errorf("recreating scenario %s (round %d): %w", scenario.Name(), round, err)
-			_ = cleanupScenario(env, scenario)
+			_ = cleanupScenario(scenario)
 			if ctx.Err() != nil {
 				return nil //nolint:nilerr // shutting down
 			}
@@ -147,7 +147,7 @@ func RunRecreate(ctx context.Context, env *Environment, factory ScenarioFactory,
 			}
 			if err := invokeAndVerify(ctx, env, scenario, opts.RunnerOpts); err != nil {
 				err = fmt.Errorf("recreating scenario %s (round %d): %w", scenario.Name(), round, err)
-				_ = cleanupScenario(env, scenario)
+				_ = cleanupScenario(scenario)
 				if ctx.Err() != nil {
 					return nil //nolint:nilerr // shutting down
 				}
@@ -155,7 +155,7 @@ func RunRecreate(ctx context.Context, env *Environment, factory ScenarioFactory,
 			}
 		}
 
-		if err := cleanupScenario(env, scenario); err != nil {
+		if err := cleanupScenario(scenario); err != nil {
 			err = fmt.Errorf("recreating scenario %s (round %d): %w", scenario.Name(), round, err)
 			if ctx.Err() != nil {
 				return nil //nolint:nilerr // shutting down
@@ -212,7 +212,7 @@ func invokeAndVerify(ctx context.Context, env *Environment, scenario Scenario, o
 // cleanupScenario deletes the scenario and waits for its resources to be
 // gone. It uses its own generous timeout so a cancelled activity phase
 // cannot starve cleanup.
-func cleanupScenario(env *Environment, scenario Scenario) error {
+func cleanupScenario(scenario Scenario) error {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 

@@ -310,23 +310,23 @@ func exposeServiceRoute(namespace, serviceName string) (string, error) {
 	return host, nil
 }
 
-// httpPost posts to the given URL and returns the response body. Non-2xx
-// responses are errors.
-func httpPost(url string) ([]byte, error) {
-	client := &http.Client{Timeout: 60 * time.Second} //nolint:gosec // test harness
-	resp, err := client.Post(url, "application/json", strings.NewReader("{}"))
+// httpPost posts to the given URL. Non-2xx responses are errors; the response
+// body is not returned (no caller uses it).
+func httpPost(target string) error {
+	httpClient := &http.Client{Timeout: 60 * time.Second}                             //nolint:gosec // test harness
+	resp, err := httpClient.Post(target, "application/json", strings.NewReader("{}")) //nolint:gosec // test harness
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("reading response from %s: %w", url, err)
+		return fmt.Errorf("reading response from %s: %w", target, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s returned status %d: %s", url, resp.StatusCode, body)
+		return fmt.Errorf("%s returned status %d: %s", target, resp.StatusCode, body)
 	}
-	return body, nil
+	return nil
 }
 
 // httpGetJSON gets the given URL and decodes the JSON response body into out.

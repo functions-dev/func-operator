@@ -113,7 +113,15 @@ type Config struct {
 // values as defaults.
 func ConfigFromEnv(defaults Config) *Config {
 	cfg := defaults
+	applyTimingOverrides(&cfg)
+	applyLoadOverrides(&cfg)
+	applyFailoverOverrides(&cfg)
+	applyClusterOverrides(&cfg)
+	return &cfg
+}
 
+// applyTimingOverrides loads the duration/iteration knobs.
+func applyTimingOverrides(cfg *Config) {
 	if v := envDuration("SOAK_DURATION"); v > 0 {
 		cfg.Duration = v
 	}
@@ -126,6 +134,10 @@ func ConfigFromEnv(defaults Config) *Config {
 	if v := envInt("SOAK_RECREATE_ITERATIONS"); v > 0 {
 		cfg.RecreateIterations = v
 	}
+}
+
+// applyLoadOverrides loads the load/stress sizing knobs.
+func applyLoadOverrides(cfg *Config) {
 	if v := envInt("SOAK_LOAD_INSTANCES"); v > 0 {
 		cfg.LoadInstances = v
 	}
@@ -141,6 +153,10 @@ func ConfigFromEnv(defaults Config) *Config {
 	if v := envInt("SOAK_STRESS_MAX_INSTANCES"); v > 0 {
 		cfg.StressMaxInstances = v
 	}
+}
+
+// applyFailoverOverrides loads the chaos/tolerance knobs.
+func applyFailoverOverrides(cfg *Config) {
 	if v := envDuration("SOAK_FAILOVER_MIN_INTERVAL"); v > 0 {
 		cfg.FailoverMinInterval = v
 	}
@@ -155,6 +171,10 @@ func ConfigFromEnv(defaults Config) *Config {
 			cfg.MaxMissedEventRatio = f
 		}
 	}
+}
+
+// applyClusterOverrides loads the cluster/infrastructure location knobs.
+func applyClusterOverrides(cfg *Config) {
 	if v := envString("E2E_OPERATOR_NAMESPACE"); v != "" {
 		cfg.OperatorNamespace = v
 	}
@@ -173,8 +193,6 @@ func ConfigFromEnv(defaults Config) *Config {
 	if v, ok := os.LookupEnv("SOAK_SKIP_CLEANUP"); ok {
 		cfg.SkipCleanup = v == "true" || v == "1"
 	}
-
-	return &cfg
 }
 
 func envString(name string) string {

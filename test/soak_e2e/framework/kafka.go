@@ -115,12 +115,6 @@ spec:
         operations: [Read, Describe]
         host: "*"
       - resource:
-          type: group
-          name: "soak-harness"
-          patternType: prefix
-        operations: [Read, Describe]
-        host: "*"
-      - resource:
           type: topic
           name: %[4]s
           patternType: literal
