@@ -127,6 +127,7 @@ vet: ## Run go vet against code.
 .PHONY: test
 test: manifests generate fmt vet setup-envtest ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v e2e) -coverprofile cover.out
+	go test ./test/soak_e2e/framework/ ./test/soak_e2e/verifier/ -coverprofile cover.soak-e2e.out
 	cd api && go test ./... -coverprofile cover.out
 
 # STALE_FUNCTION_IMAGE is a pre-built, publicly pullable function image whose
@@ -148,6 +149,27 @@ test-e2e: ginkgo
 .PHONY: test-e2e-bundle ## Run bundle e2e tests.
 test-e2e-bundle: operator-sdk docker-build docker-push bundle bundle-build bundle-push install-olm-in-cluster ginkgo
 	OPERATOR_SDK=$(OPERATOR_SDK) BUNDLE_IMG=$(BUNDLE_IMG) $(GINKGO) -v --timeout=1h --label-filter="bundle" --fail-fast ./test/e2e/
+
+# The soak/load/stress/failover suites (test/soak_e2e) target an OpenShift
+# cluster with NooBaa, Strimzi Kafka and the objectbucket-notifications-adapter
+# in Kafka mode; see test/soak_e2e/README.md for prerequisites. All knobs are
+# SOAK_* environment variables; the ginkgo timeout has enough slack for the
+# setup and the cleanup phases around the activity duration.
+.PHONY: test-soak-e2e ## Run the soak e2e suite (4h by default).
+test-soak-e2e: ginkgo
+	$(GINKGO) -v --timeout=5h ./test/soak_e2e/soak/
+
+.PHONY: test-load-e2e ## Run the load e2e suite (1h by default).
+test-load-e2e: ginkgo
+	$(GINKGO) -v --timeout=2h ./test/soak_e2e/load/
+
+.PHONY: test-stress-e2e ## Run the stress e2e suite (1h by default).
+test-stress-e2e: ginkgo
+	$(GINKGO) -v --timeout=2h ./test/soak_e2e/stress/
+
+.PHONY: test-failover-e2e ## Run the failover e2e suite (1h by default).
+test-failover-e2e: ginkgo
+	$(GINKGO) -v --timeout=2h ./test/soak_e2e/failover/
 
 .PHONY: install-olm-in-cluster
 install-olm-in-cluster: operator-sdk ## Install OLM in cluster if not already installed.
