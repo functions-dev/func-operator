@@ -23,7 +23,9 @@ share no state.
 ## Scenarios
 
 A scenario is a reusable e2e test with a five-step lifecycle (see
-`framework/scenario.go`):
+`framework/scenario.go`). To add coverage for a new feature, follow the
+`soak-scenarios` skill (`.agents/skills/soak-scenarios/`), which explains
+the lifecycle contract and how to wire a new scenario into the suites.
 
 1. **Creation** (`Create`) – create the scenario's resources
 2. **Readiness** (`WaitReady`) – wait until the scenario can deliver events
